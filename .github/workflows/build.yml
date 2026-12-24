@@ -19,22 +19,53 @@ jobs:
           java-version: '17'
           cache: gradle
 
+      - name: Fix Gradle syntax issues
+        run: |
+          if [ -f app/build.gradle ]; then
+            sed -i 's/^Plugins {/plugins {/' app/build.gradle
+            sed -i 's/buildConfig true/buildConfig = true/' app/build.gradle
+          fi
+
       - name: Install Android SDK packages
         run: |
-          SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
+          SDK_ROOT="/usr/local/lib/android/sdk"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/16.0/bin/sdkmanager"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
           fi
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Build Release APK
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --stacktrace
 
+      - name: Sign Release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+          BUILD_TOOLS="/usr/local/lib/android/sdk/build-tools/36.0.0"
+          APK_IN="app/build/outputs/apk/release/app-release-unsigned.apk"
+          APK_ALIGNED="app/build/outputs/apk/release/app-release-aligned.apk"
+          APK_OUT="app/build/outputs/apk/release/app-release-signed.apk"
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$APK_IN" "$APK_ALIGNED"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.keystore \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out "$APK_OUT" \
+            "$APK_ALIGNED"
+          rm -f release.keystore
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: app/build/outputs/apk/release/app-release-signed.apk
